@@ -1,21 +1,44 @@
 <?php
-if (!isset($_SESSION)) {
-    @session_start();
-}
 require_once __DIR__ . '/../config/db.php';
+startSecureSession();
+header('Content-Type: application/json; charset=utf-8');
+
+$currentUser = isset($_SESSION['user']) ? $_SESSION['user'] : null;
+if (!$currentUser) {
+    http_response_code(401);
+    echo json_encode(array('success' => false, 'message' => 'कृपया पहिले लगइन गर्नुहोस्।'));
+    exit;
+}
+
+function requireAdminRole($user) {
+    if (!$user || !isset($user['role']) || $user['role'] !== 'admin') {
+        http_response_code(403);
+        echo json_encode(array('success' => false, 'message' => 'यो कार्य गर्न प्रशासक (Admin) अधिकार आवश्यक छ।'));
+        exit;
+    }
+}
 
 $pdo = getDBConnection();
 $method = isset($_SERVER['REQUEST_METHOD']) ? $_SERVER['REQUEST_METHOD'] : 'GET';
 $action = isset($_GET['action']) ? $_GET['action'] : 'init';
 
 if ($method === 'GET' && $action === 'init') {
-    $currentUser = isset($_SESSION['user']) ? $_SESSION['user'] : null;
+    $isBranch = ($currentUser['role'] === 'branch');
 
     $branches = $pdo->query("SELECT * FROM branches ORDER BY id ASC")->fetchAll();
-    $users = $pdo->query("SELECT id, username, name, role, branch_id, status, created_date FROM users ORDER BY id ASC")->fetchAll();
     $fiscalYears = $pdo->query("SELECT * FROM fiscal_years ORDER BY id DESC")->fetchAll();
     $periods = $pdo->query("SELECT * FROM periods ORDER BY id ASC")->fetchAll();
-    $alerts = $pdo->query("SELECT * FROM alerts ORDER BY id DESC")->fetchAll();
+
+    // Admin sees all users (without password hashes); branch users do not receive user list
+    if ($isBranch) {
+        $users = array();
+        $stmtAlerts = $pdo->prepare("SELECT * FROM alerts WHERE target_branch_id = 'ALL' OR target_branch_id = ? ORDER BY id DESC");
+        $stmtAlerts->execute(array((string)$currentUser['branch_id']));
+        $alerts = $stmtAlerts->fetchAll();
+    } else {
+        $users = $pdo->query("SELECT id, username, name, role, branch_id, status, created_date FROM users ORDER BY id ASC")->fetchAll();
+        $alerts = $pdo->query("SELECT * FROM alerts ORDER BY id DESC")->fetchAll();
+    }
 
     // Decode JSON strings in templates
     $templatesRaw = $pdo->query("SELECT * FROM templates")->fetchAll();
@@ -25,7 +48,7 @@ if ($method === 'GET' && $action === 'init') {
     }
 
     // Role-based Submission Records Isolation
-    if ($currentUser && $currentUser['role'] === 'branch') {
+    if ($isBranch) {
         $stmtSub = $pdo->prepare("SELECT * FROM submissions WHERE branch_id = ? ORDER BY id DESC");
         $stmtSub->execute(array($currentUser['branch_id']));
         $submissionsRaw = $stmtSub->fetchAll();
@@ -44,14 +67,14 @@ if ($method === 'GET' && $action === 'init') {
     }
 
     echo json_encode(array(
-        'success' => true,
+        'success'     => true,
         'currentUser' => $currentUser,
-        'branches' => $branches,
-        'users' => $users,
+        'branches'    => $branches,
+        'users'       => $users,
         'fiscalYears' => $fiscalYears,
-        'periods' => $periods,
-        'templates' => $templates,
-        'alerts' => $alerts,
+        'periods'     => $periods,
+        'templates'   => $templates,
+        'alerts'      => $alerts,
         'submissions' => $submissions
     ));
     exit;
@@ -59,18 +82,43 @@ if ($method === 'GET' && $action === 'init') {
 
 if ($method === 'POST') {
     $input = json_decode(file_get_contents('php://input'), true);
+    if (!is_array($input)) {
+        $input = array();
+    }
 
     // Submission Handling (Independent Modules: 'template' vs 'freewriting')
     if ($action === 'save_submission') {
         $id = isset($input['id']) ? $input['id'] : null;
-        $branch_id = $input['branch_id'];
-        $branch_name = $input['branch_name'];
-        $fiscal_year_id = $input['fiscal_year_id'];
-        $fiscal_year_title = $input['fiscal_year_title'];
-        $period_id = $input['period_id'];
-        $period_title = $input['period_title'];
+
+        // Server-enforced branch & active FY/Period lock for branch users
+        if ($currentUser['role'] === 'branch') {
+            $branch_id = $currentUser['branch_id'];
+            $stmtBr = $pdo->prepare("SELECT name FROM branches WHERE id = ? LIMIT 1");
+            $stmtBr->execute(array($branch_id));
+            $brRow = $stmtBr->fetch();
+            $branch_name = $brRow ? $brRow['name'] : '';
+
+            $activeFy = $pdo->query("SELECT id, title FROM fiscal_years WHERE is_current = 1 LIMIT 1")->fetch();
+            $activeP = $pdo->query("SELECT id, title FROM periods WHERE is_current = 1 LIMIT 1")->fetch();
+            if (!$activeFy || !$activeP) {
+                echo json_encode(array('success' => false, 'message' => 'सक्रिय आर्थिक वर्ष वा प्रतिवेदन अवधि तोकिएको छैन।'));
+                exit;
+            }
+            $fiscal_year_id = $activeFy['id'];
+            $fiscal_year_title = $activeFy['title'];
+            $period_id = $activeP['id'];
+            $period_title = $activeP['title'];
+        } else {
+            $branch_id = isset($input['branch_id']) ? $input['branch_id'] : 0;
+            $branch_name = isset($input['branch_name']) ? $input['branch_name'] : '';
+            $fiscal_year_id = isset($input['fiscal_year_id']) ? $input['fiscal_year_id'] : 0;
+            $fiscal_year_title = isset($input['fiscal_year_title']) ? $input['fiscal_year_title'] : '';
+            $period_id = isset($input['period_id']) ? $input['period_id'] : 0;
+            $period_title = isset($input['period_title']) ? $input['period_title'] : '';
+        }
+
         $entry_mode = (isset($input['entry_mode']) && $input['entry_mode'] === 'freewriting') ? 'freewriting' : 'template';
-        $status = $input['status'];
+        $status = (isset($input['status']) && $input['status'] === 'Submitted') ? 'Submitted' : 'Draft';
         $submitted_at = $status === 'Submitted' ? date('Y-m-d H:i') : null;
         $rows = isset($input['template_data']) && is_array($input['template_data']) ? $input['template_data'] : array();
         $free_writing_text = isset($input['free_writing_text']) ? $input['free_writing_text'] : '';
@@ -134,7 +182,6 @@ if ($method === 'POST') {
                     }
                 }
             } else {
-                // Free-Writing Mode Validation: must have either non-empty text OR at least one filled custom table cell
                 $hasText = trim((string)$free_writing_text) !== '';
                 $hasTableContent = false;
                 foreach ($custom_tables as $tbl) {
@@ -174,7 +221,6 @@ if ($method === 'POST') {
 
         if ($existingSubmitted) {
             if ($is_edit && $id && (string)$id === (string)$existingSubmitted['id']) {
-                // Allowed: Editing/Updating the already submitted report in-place
                 $stmt = $pdo->prepare("UPDATE submissions SET entry_mode = ?, status = 'Submitted', submitted_at = ?, template_data = ?, free_writing_text = ?, custom_tables = ? WHERE id = ? AND branch_id = ?");
                 $stmt->execute(array($entry_mode, $submitted_at, $template_data_json, $free_text_save, $custom_tables_json, $existingSubmitted['id'], $branch_id));
                 echo json_encode(array('success' => true, 'updated' => true, 'message' => 'पेस गरिएको प्रतिवेदन सफलतापूर्वक अद्यावधिक गरियो।'));
@@ -189,7 +235,7 @@ if ($method === 'POST') {
             }
         }
 
-        // No submitted report yet for this branch + FY + period: update active Draft or insert new
+        // No submitted report yet: update active Draft or insert new
         $stmtCheck = $pdo->prepare("SELECT id FROM submissions WHERE branch_id = ? AND fiscal_year_id = ? AND period_id = ? AND COALESCE(entry_mode, 'template') = ? AND status = 'Draft' ORDER BY id DESC LIMIT 1");
         $stmtCheck->execute(array($branch_id, $fiscal_year_id, $period_id, $entry_mode));
         $existing = $stmtCheck->fetch();
@@ -202,7 +248,6 @@ if ($method === 'POST') {
             $stmt->execute(array($branch_id, $branch_name, $fiscal_year_id, $fiscal_year_title, $period_id, $period_title, $entry_mode, $status, $submitted_at, $template_data_json, $free_text_save, $custom_tables_json));
         }
 
-        // If newly submitted, remove any leftover Drafts for this same branch + FY + period in either mode
         if ($status === 'Submitted') {
             $stmtClean = $pdo->prepare("DELETE FROM submissions WHERE branch_id = ? AND fiscal_year_id = ? AND period_id = ? AND status = 'Draft'");
             $stmtClean->execute(array($branch_id, $fiscal_year_id, $period_id));
@@ -212,14 +257,17 @@ if ($method === 'POST') {
         exit;
     }
 
+    // All actions below require Admin role
+    requireAdminRole($currentUser);
+
     // Branch CRUD Operations
     if ($action === 'save_branch') {
         $id = isset($input['id']) ? $input['id'] : null;
-        $code = $input['code'];
-        $name = $input['name'];
-        $head = isset($input['head']) ? $input['head'] : '';
-        $phone = isset($input['phone']) ? $input['phone'] : '';
-        $email = isset($input['email']) ? $input['email'] : '';
+        $code = trim($input['code']);
+        $name = trim($input['name']);
+        $head = isset($input['head']) ? trim($input['head']) : '';
+        $phone = isset($input['phone']) ? trim($input['phone']) : '';
+        $email = isset($input['email']) ? trim($input['email']) : '';
         $status = isset($input['status']) ? $input['status'] : 'Active';
 
         if ($id) {
@@ -244,7 +292,7 @@ if ($method === 'POST') {
     // Fiscal Year CRUD & Active Status Operations
     if ($action === 'save_fiscal_year') {
         $id = isset($input['id']) ? $input['id'] : null;
-        $title = $input['title'];
+        $title = trim($input['title']);
         if ($id) {
             $stmt = $pdo->prepare("UPDATE fiscal_years SET title = ? WHERE id = ?");
             $stmt->execute(array($title, $id));
@@ -276,9 +324,9 @@ if ($method === 'POST') {
     // Period CRUD & Active Status Operations
     if ($action === 'save_period') {
         $id = isset($input['id']) ? $input['id'] : null;
-        $title = $input['title'];
-        $type = $input['type'];
-        $deadline = isset($input['deadline']) ? $input['deadline'] : '';
+        $title = trim($input['title']);
+        $type = trim($input['type']);
+        $deadline = isset($input['deadline']) ? trim($input['deadline']) : '';
 
         if ($id) {
             $stmt = $pdo->prepare("UPDATE periods SET title = ?, type = ?, deadline = ? WHERE id = ?");
@@ -310,7 +358,7 @@ if ($method === 'POST') {
 
     // Template Schema Operation
     if ($action === 'save_template') {
-        $branch_id = $input['branch_id'];
+        $branch_id = (string)$input['branch_id'];
         $schema_json = json_encode($input['schema']);
 
         $stmtCheck = $pdo->prepare("SELECT id FROM templates WHERE branch_id = ?");
@@ -328,11 +376,11 @@ if ($method === 'POST') {
 
     // Alerts Operation
     if ($action === 'save_alert') {
-        $title = $input['title'];
-        $message = $input['message'];
-        $priority = $input['priority'];
-        $target_branch_id = $input['target_branch_id'];
-        $sender = $input['sender'];
+        $title = trim($input['title']);
+        $message = trim($input['message']);
+        $priority = isset($input['priority']) ? $input['priority'] : 'Urgent';
+        $target_branch_id = isset($input['target_branch_id']) ? (string)$input['target_branch_id'] : 'ALL';
+        $sender = isset($input['sender']) ? trim($input['sender']) : 'गाउँ कार्यपालिकाको कार्यालय (Admin)';
         $date = date('Y/m/d');
 
         $stmt = $pdo->prepare("INSERT INTO alerts (title, message, priority, target_branch_id, sender, date) VALUES (?, ?, ?, ?, ?, ?)");
@@ -341,18 +389,34 @@ if ($method === 'POST') {
         exit;
     }
 
-    // User Operations
+    // User Operations (Hashed Passwords + Duplicate Username Check)
     if ($action === 'save_user') {
-        $username = $input['username'];
-        $password = isset($input['password']) && !empty($input['password']) ? $input['password'] : 'password123';
-        $name = $input['name'];
-        $role = $input['role'];
-        $branch_id = isset($input['branch_id']) ? $input['branch_id'] : null;
+        $username = isset($input['username']) ? trim($input['username']) : '';
+        $rawPassword = isset($input['password']) ? (string)$input['password'] : '';
+        $name = isset($input['name']) ? trim($input['name']) : '';
+        $role = (isset($input['role']) && $input['role'] === 'admin') ? 'admin' : 'branch';
+        $branch_id = ($role === 'admin') ? null : (isset($input['branch_id']) && $input['branch_id'] !== '' ? $input['branch_id'] : null);
         $created_date = date('Y-m-d');
 
+        if ($username === '' || $name === '' || strlen($rawPassword) < 6) {
+            echo json_encode(array('success' => false, 'message' => 'युजरनेम, पूरा नाम र कम्तिमा ६ अक्षरको पासवर्ड अनिवार्य छ।'));
+            exit;
+        }
+
+        $stmtExists = $pdo->prepare("SELECT id FROM users WHERE username = ? LIMIT 1");
+        $stmtExists->execute(array($username));
+        if ($stmtExists->fetch()) {
+            echo json_encode(array('success' => false, 'message' => 'यो युजरनेम पहिले नै प्रयोगमा छ। कृपया अर्को युजरनेम रोज्नुहोस्।'));
+            exit;
+        }
+
+        $passwordHash = hashUserPassword($rawPassword);
         $stmt = $pdo->prepare("INSERT INTO users (username, password, name, role, branch_id, status, created_date) VALUES (?, ?, ?, ?, ?, 'Active', ?)");
-        $stmt->execute(array($username, $password, $name, $role, $branch_id, $created_date));
+        $stmt->execute(array($username, $passwordHash, $name, $role, $branch_id, $created_date));
         echo json_encode(array('success' => true));
         exit;
     }
 }
+
+http_response_code(400);
+echo json_encode(array('success' => false, 'message' => 'Invalid request.'));

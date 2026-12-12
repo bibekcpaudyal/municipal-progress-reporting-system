@@ -58,7 +58,7 @@
 
                 <div>
                     <label class="block text-xs font-semibold text-slate-700 mb-1">पासवर्ड (Password)</label>
-                    <input type="password" id="loginPassword" required class="w-full border border-slate-300 rounded px-3 py-2 text-sm" placeholder="••••••••" value="password123">
+                    <input type="password" id="loginPassword" required autocomplete="current-password" class="w-full border border-slate-300 rounded px-3 py-2 text-sm" placeholder="पासवर्ड लेख्नुहोस्">
                 </div>
 
                 <button type="submit" class="w-full bg-navy-800 hover:bg-navy-900 text-white font-semibold py-2.5 rounded transition flex justify-center items-center space-x-2 text-sm">
@@ -66,25 +66,34 @@
                     <span>लगइन गर्नुहोस्</span>
                 </button>
             </form>
+        </div>
+    </div>
 
-            <!-- Quick Login -->
-            <div class="pt-4 border-t border-slate-200 space-y-2">
-                <div class="text-xs font-semibold text-slate-500 text-center">QUICK LOGIN</div>
-                <div class="grid grid-cols-2 gap-2 text-xs font-semibold">
-                    <button type="button" onclick="quickLogin('admin')" class="bg-slate-50 hover:bg-blue-50 text-navy-800 py-2 px-2.5 rounded border border-slate-300 transition text-center">
-                        प्रशासक (Admin)
-                    </button>
-                    <button type="button" onclick="quickLogin('edu_user')" class="bg-slate-50 hover:bg-blue-50 text-slate-700 py-2 px-2.5 rounded border border-slate-300 transition text-center">
-                        शिक्षा शाखा
-                    </button>
-                    <button type="button" onclick="quickLogin('health_user')" class="bg-slate-50 hover:bg-blue-50 text-slate-700 py-2 px-2.5 rounded border border-slate-300 transition text-center">
-                        स्वास्थ्य शाखा
-                    </button>
-                    <button type="button" onclick="quickLogin('infra_user')" class="bg-slate-50 hover:bg-blue-50 text-slate-700 py-2 px-2.5 rounded border border-slate-300 transition text-center">
-                        पूर्वाधार शाखा
-                    </button>
-                </div>
+    <!-- CHANGE PASSWORD MODAL -->
+    <div id="passwordModal" class="hidden fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50 no-print">
+        <div class="bg-white rounded-md p-5 max-w-md w-full space-y-4 shadow-lg border border-slate-300">
+            <div class="flex justify-between items-center border-b border-slate-200 pb-2.5">
+                <h3 class="font-bold text-base text-slate-900">पासवर्ड परिवर्तन गर्नुहोस्</h3>
+                <button type="button" onclick="closePasswordModal()" class="text-slate-500 hover:text-slate-800"><i data-lucide="x" class="w-4 h-4"></i></button>
             </div>
+            <form onsubmit="handleChangePassword(event)" class="space-y-3.5">
+                <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">हालको पासवर्ड *</label>
+                    <input type="password" id="currentPasswordInput" required class="w-full border border-slate-300 rounded px-3 py-2 text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">नयाँ पासवर्ड (कम्तिमा ६ अक्षर) *</label>
+                    <input type="password" id="newPasswordInput" required minlength="6" class="w-full border border-slate-300 rounded px-3 py-2 text-sm">
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">नयाँ पासवर्ड पुनः लेख्नुहोस् *</label>
+                    <input type="password" id="confirmPasswordInput" required minlength="6" class="w-full border border-slate-300 rounded px-3 py-2 text-sm">
+                </div>
+                <div class="flex justify-end space-x-2 pt-2 border-t border-slate-100">
+                    <button type="button" onclick="closePasswordModal()" class="bg-slate-200 hover:bg-slate-300 text-slate-800 font-semibold px-4 py-2 rounded text-sm">रद्द</button>
+                    <button type="submit" class="bg-navy-800 hover:bg-navy-900 text-white font-semibold px-4 py-2 rounded text-sm">अद्यावधिक गर्नुहोस्</button>
+                </div>
+            </form>
         </div>
     </div>
 
@@ -247,12 +256,15 @@
             </div>
 
             <!-- Current Logged In User Profile & Logout -->
-            <div class="flex items-center space-x-2.5 bg-navy-900 px-3 py-1.5 rounded border border-slate-600">
+            <div class="flex items-center space-x-2 bg-navy-900 px-3 py-1.5 rounded border border-slate-600">
                 <div class="text-right">
                     <div id="currentUserLabel" class="text-xs font-semibold text-white">प्रशासक (Admin)</div>
                     <div id="currentUserSub" class="text-[11px] text-slate-300">मुख्य नियन्त्रण</div>
                 </div>
-                <button onclick="handleLogout()" title="लगआउट (Logout)" class="bg-red-700 hover:bg-red-800 text-white p-1.5 rounded transition">
+                <button type="button" onclick="openPasswordModal()" title="पासवर्ड परिवर्तन" class="bg-slate-700 hover:bg-slate-600 text-white p-1.5 rounded transition">
+                    <i data-lucide="key-round" class="w-4 h-4"></i>
+                </button>
+                <button type="button" onclick="handleLogout()" title="लगआउट (Logout)" class="bg-red-700 hover:bg-red-800 text-white p-1.5 rounded transition">
                     <i data-lucide="log-out" class="w-4 h-4"></i>
                 </button>
             </div>
@@ -732,6 +744,10 @@
                             <div>
                                 <label class="block text-xs font-semibold text-slate-700 mb-1">पूरा नाम *</label>
                                 <input type="text" id="userName" required class="w-full border border-slate-300 rounded px-3 py-2 text-sm" placeholder="रामबहादुर श्रेष्ठ">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-700 mb-1">प्रारम्भिक पासवर्ड (कम्तिमा ६ अक्षर) *</label>
+                                <input type="password" id="userPassword" required minlength="6" class="w-full border border-slate-300 rounded px-3 py-2 text-sm" placeholder="पासवर्ड तोक्नुहोस्">
                             </div>
                             <div>
                                 <label class="block text-xs font-semibold text-slate-700 mb-1">भूमिका</label>

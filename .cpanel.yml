@@ -1,0 +1,7 @@
+---
+deployment:
+  tasks:
+    - export DEPLOYPATH=/home/$USER/public_html/
+    - /bin/cp -R index.php api assets .htaccess $DEPLOYPATH
+    - /bin/mkdir -p $DEPLOYPATH/config
+    - /bin/cp config/db.php config/local.example.php config/.htaccess $DEPLOYPATH/config/

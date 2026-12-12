@@ -1,9 +1,74 @@
 <?php
-// Centralized Database Connection & Initialization Helper
-if (!isset($_SESSION)) {
+// Centralized Production-Ready Database Connection & Session Helper
+
+function startSecureSession() {
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        return;
+    }
+    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || (isset($_SERVER['SERVER_PORT']) && (int)$_SERVER['SERVER_PORT'] === 443)
+        || (!empty($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https');
+
+    if (PHP_VERSION_ID >= 70300) {
+        @session_set_cookie_params(array(
+            'lifetime' => 0,
+            'path'     => '/',
+            'secure'   => $isHttps,
+            'httponly' => true,
+            'samesite' => 'Lax'
+        ));
+    } else {
+        @session_set_cookie_params(0, '/; samesite=Lax', '', $isHttps, true);
+    }
     @session_start();
 }
-header('Content-Type: application/json; charset=utf-8');
+
+function getAppConfig() {
+    static $cfg = null;
+    if ($cfg !== null) {
+        return $cfg;
+    }
+
+    // Defaults for local XAMPP development
+    $cfg = array(
+        'app_env'   => getenv('APP_ENV') ?: 'development',
+        'db_host'   => getenv('DB_HOST') ?: '127.0.0.1',
+        'db_port'   => getenv('DB_PORT') ?: '3306',
+        'db_name'   => getenv('DB_NAME') ?: 'mprs_db',
+        'db_user'   => getenv('DB_USER') ?: 'root',
+        'db_pass'   => getenv('DB_PASS') !== false ? getenv('DB_PASS') : '',
+        'auto_seed' => true
+    );
+
+    // Override with untracked config/local.php (used on cPanel / Live Server)
+    $localFile = __DIR__ . '/local.php';
+    if (file_exists($localFile)) {
+        $localCfg = include $localFile;
+        if (is_array($localCfg)) {
+            $cfg = array_merge($cfg, $localCfg);
+        }
+    }
+
+    return $cfg;
+}
+
+function hashUserPassword($plainPassword) {
+    if (function_exists('password_hash')) {
+        return password_hash($plainPassword, PASSWORD_DEFAULT);
+    }
+    return hash('sha256', $plainPassword);
+}
+
+function verifyUserPassword($plainPassword, $storedHash) {
+    if (function_exists('password_verify') && (strpos($storedHash, '$2y$') === 0 || strpos($storedHash, '$2a$') === 0 || strpos($storedHash, '$argon2') === 0)) {
+        return password_verify($plainPassword, $storedHash);
+    }
+    // Legacy plaintext or sha256 fallback (auto-upgraded on successful login)
+    if (strlen($storedHash) === 64 && ctype_xdigit($storedHash)) {
+        return hash_equals($storedHash, hash('sha256', $plainPassword));
+    }
+    return hash_equals((string)$storedHash, (string)$plainPassword);
+}
 
 function getDBConnection() {
     static $pdo = null;
@@ -11,42 +76,57 @@ function getDBConnection() {
         return $pdo;
     }
 
-    $db_host = '127.0.0.1';
-    $db_name = 'mprs_db';
-    $db_user = 'root';
-    $db_pass = '';
+    $cfg = getAppConfig();
+    $isProd = ($cfg['app_env'] === 'production');
+    $db_host = $cfg['db_host'];
+    $db_port = $cfg['db_port'];
+    $db_name = $cfg['db_name'];
+    $db_user = $cfg['db_user'];
+    $db_pass = $cfg['db_pass'];
+
+    $pdoOptions = array(
+        PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        PDO::ATTR_EMULATE_PREPARES   => false
+    );
 
     try {
-        // Try MySQL / MariaDB Connection first
-        $dsn = "mysql:host=$db_host;charset=utf8mb4";
-        $temp_pdo = new PDO($dsn, $db_user, $db_pass, array(
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC
-        ));
-        
-        // Create database if not exists
-        $temp_pdo->exec("CREATE DATABASE IF NOT EXISTS `$db_name` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
-        $temp_pdo->exec("USE `$db_name`");
-        $pdo = $temp_pdo;
+        // Connect directly to target database (works on cPanel/Shared Hosting without CREATE DATABASE privilege)
+        $dsn = "mysql:host=$db_host;port=$db_port;dbname=$db_name;charset=utf8mb4";
+        $pdo = new PDO($dsn, $db_user, $db_pass, $pdoOptions);
     } catch (PDOException $e) {
-        // Fallback to SQLite database file if MySQL connection is unavailable
-        $sqlite_file = __DIR__ . '/mprs_db.sqlite';
-        $pdo = new PDO("sqlite:" . $sqlite_file, null, null, array(
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC
-        ));
+        // On local development, auto-create the database if it doesn't exist yet (SQLSTATE 1049)
+        if (!$isProd) {
+            try {
+                $dsnNoDb = "mysql:host=$db_host;port=$db_port;charset=utf8mb4";
+                $tempPdo = new PDO($dsnNoDb, $db_user, $db_pass, $pdoOptions);
+                $safeDbName = str_replace('`', '', $db_name);
+                $tempPdo->exec("CREATE DATABASE IF NOT EXISTS `$safeDbName` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+                $tempPdo->exec("USE `$safeDbName`");
+                $pdo = $tempPdo;
+            } catch (PDOException $e2) {
+                // Development-only SQLite fallback
+                $sqlite_file = __DIR__ . '/mprs_db.sqlite';
+                $pdo = new PDO("sqlite:" . $sqlite_file, null, null, $pdoOptions);
+            }
+        } else {
+            http_response_code(500);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(array(
+                'success' => false,
+                'message' => 'डाटाबेस कनेक्सन असफल भयो। कृपया config/local.php जाँच गर्नुहोस्।'
+            ));
+            exit;
+        }
     }
 
-    // Initialize Schema Tables if not existing
-    initDatabaseSchema($pdo);
+    initDatabaseSchema($pdo, !empty($cfg['auto_seed']));
 
     return $pdo;
 }
 
-function initDatabaseSchema($pdo) {
+function initDatabaseSchema($pdo, $autoSeed = true) {
     $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
-    
-    // Auto increment & JSON type adjustments per driver
     $autoInc = $driver === 'sqlite' ? 'INTEGER PRIMARY KEY AUTOINCREMENT' : 'INT AUTO_INCREMENT PRIMARY KEY';
     $jsonType = 'LONGTEXT';
 
@@ -78,8 +158,8 @@ function initDatabaseSchema($pdo) {
 
     $pdo->exec("CREATE TABLE IF NOT EXISTS users (
         id $autoInc,
-        username VARCHAR(50) NOT NULL,
-        password VARCHAR(255) DEFAULT 'password123',
+        username VARCHAR(50) NOT NULL UNIQUE,
+        password VARCHAR(255) NOT NULL,
         name VARCHAR(100) NOT NULL,
         role VARCHAR(20) NOT NULL,
         branch_id INT NULL,
@@ -139,8 +219,9 @@ function initDatabaseSchema($pdo) {
         $pdo->exec("ALTER TABLE submissions ADD COLUMN custom_tables $jsonType");
     }
 
-    // Auto Seed Initial Data if empty
-    seedInitialData($pdo);
+    if ($autoSeed) {
+        seedInitialData($pdo);
+    }
 }
 
 function seedInitialData($pdo) {
@@ -169,15 +250,23 @@ function seedInitialData($pdo) {
         ('ADM', 'योजना, अनुगमन तथा प्रशासन शाखा', 'गोपाल पौडेल', '९८११२३४५७१', 'admin@sandakpur.gov.np', 'Active'),
         ('SOC', 'महिला, बालबालिका तथा जेष्ठ नागरिक शाखा', 'सुनिता राई', '९८२१२३४५७२', 'social@sandakpur.gov.np', 'Active')");
 
-    // Seed Users (Admin + All 6 Branch Users)
-    $pdo->exec("INSERT INTO users (username, password, name, role, branch_id, status, created_date) VALUES 
-        ('admin', 'password123', 'मुख्य प्रशासकीय अधिकृत (Admin)', 'admin', NULL, 'Active', '2083-04-01'),
-        ('edu_user', 'password123', 'रामबहादुर श्रेष्ठ (शिक्षा शाखा)', 'branch', 1, 'Active', '2083-04-02'),
-        ('health_user', 'password123', 'डा. अनिता थापा (स्वास्थ्य शाखा)', 'branch', 2, 'Active', '2083-04-02'),
-        ('agri_user', 'password123', 'सुरेश खड्का (कृषि शाखा)', 'branch', 3, 'Active', '2083-04-02'),
-        ('infra_user', 'password123', 'इन्जिनियर विकास शर्मा (पूर्वाधार शाखा)', 'branch', 4, 'Active', '2083-04-02'),
-        ('admin_branch', 'password123', 'गोपाल पौडेल (योजना तथा प्रशासन शाखा)', 'branch', 5, 'Active', '2083-04-02'),
-        ('social_user', 'password123', 'सुनिता राई (महिला तथा सामाजिक शाखा)', 'branch', 6, 'Active', '2083-04-02')");
+    // Seed Users with Secure Bcrypt Password Hashes (Initial default password: ChangeMe@2083 — change immediately after login!)
+    $defaultAdminHash = hashUserPassword('Admin@2083');
+    $defaultBranchHash = hashUserPassword('Branch@2083');
+
+    $stmtU = $pdo->prepare("INSERT INTO users (username, password, name, role, branch_id, status, created_date) VALUES (?, ?, ?, ?, ?, 'Active', ?)");
+    $seedUsers = array(
+        array('admin',        $defaultAdminHash,  'मुख्य प्रशासकीय अधिकृत (Admin)', 'admin',  null, '2083-04-01'),
+        array('edu_user',     $defaultBranchHash, 'रामबहादुर श्रेष्ठ (शिक्षा शाखा)', 'branch', 1,    '2083-04-02'),
+        array('health_user',  $defaultBranchHash, 'डा. अनिता थापा (स्वास्थ्य शाखा)', 'branch', 2,    '2083-04-02'),
+        array('agri_user',    $defaultBranchHash, 'सुरेश खड्का (कृषि शाखा)', 'branch', 3,    '2083-04-02'),
+        array('infra_user',   $defaultBranchHash, 'इन्जिनियर विकास शर्मा (पूर्वाधार शाखा)', 'branch', 4, '2083-04-02'),
+        array('admin_branch', $defaultBranchHash, 'गोपाल पौडेल (योजना तथा प्रशासन शाखा)', 'branch', 5, '2083-04-02'),
+        array('social_user',  $defaultBranchHash, 'सुनिता राई (महिला तथा सामाजिक शाखा)', 'branch', 6, '2083-04-02')
+    );
+    foreach ($seedUsers as $u) {
+        $stmtU->execute($u);
+    }
 
     // Seed Default Schema Template
     $defaultSchema = json_encode(array(
@@ -205,7 +294,7 @@ function seedInitialData($pdo) {
     $stmtT->execute(array('default', $defaultSchema));
     $stmtT->execute(array('2', $healthSchema));
 
-    // Seed Official Alert for 2083/084 First Trimester/Chaumasik
+    // Seed Official Alert
     $pdo->exec("INSERT INTO alerts (title, message, priority, target_branch_id, sender, date) VALUES 
         ('आ.व. २०८३/०८४ पहिलो चौमासिक प्रगति प्रतिवेदन पेस सम्बन्धी सूचना', 'सन्दकपुर गाउँपालिकाका सम्पूर्ण विषयगत शाखाहरूले आ.व. २०८३/०८४ को पहिलो चौमासिक (साउन - कात्तिक) को भौतिक तथा वित्तीय प्रगति विवरण कार्तिक ३० गतेभित्र अनिवार्य रूपमा यस प्रणालीमार्फत पेस गर्नुहुन अनुरोध छ।', 'Urgent', 'ALL', 'गाउँ कार्यपालिकाको कार्यालय (Admin)', '२०८३/०७/१५')");
 

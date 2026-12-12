@@ -1,4 +1,8 @@
-# Dependencies & Legacy Vite Artifacts
+# Secrets & Live Server Credentials (NEVER commit to GitHub)
+config/local.php
+.env
+
+# Dependencies & Legacy Artifacts
 node_modules/
 dist/
 src/

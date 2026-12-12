@@ -1,0 +1,23 @@
+# Production Apache / cPanel Security Configuration
+Options -Indexes
+
+# Block direct HTTP access to sensitive dotfiles, SQL dumps, and documentation
+<FilesMatch "^(\.git|\.gitignore|\.cpanel\.yml|\.env|database\.sql|README\.md|.*\.sqlite|.*\.bak)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# Block access to .git directory
+RedirectMatch 404 /\.git
+
+# Standard Security Headers
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+</IfModule>

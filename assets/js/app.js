@@ -85,6 +85,7 @@ async function handleLoginSubmit(event) {
             appState.entryRows = [];
             appState.freeSubMode = 'text';
             appState.editingSubmissionId = null;
+            document.getElementById('loginPassword').value = '';
             resetFreeWritingForm();
             document.getElementById('loginScreen').classList.add('hidden');
             await loadAppData(false);
@@ -99,11 +100,46 @@ async function handleLoginSubmit(event) {
     }
 }
 
-// One-Click Quick Login Helper for Testing
-function quickLogin(username) {
-    document.getElementById('loginUsername').value = username;
-    document.getElementById('loginPassword').value = 'password123';
-    document.getElementById('loginForm').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+// Change Password Modal Handlers
+function openPasswordModal() {
+    document.getElementById('currentPasswordInput').value = '';
+    document.getElementById('newPasswordInput').value = '';
+    document.getElementById('confirmPasswordInput').value = '';
+    document.getElementById('passwordModal').classList.remove('hidden');
+}
+
+function closePasswordModal() {
+    document.getElementById('passwordModal').classList.add('hidden');
+}
+
+async function handleChangePassword(event) {
+    event.preventDefault();
+    const current_password = document.getElementById('currentPasswordInput').value;
+    const new_password = document.getElementById('newPasswordInput').value;
+    const confirm_password = document.getElementById('confirmPasswordInput').value;
+
+    if (new_password !== confirm_password) {
+        showToast('नयाँ पासवर्ड र पुनः लेखिएको पासवर्ड मिलेन!', 'error');
+        return;
+    }
+
+    try {
+        const response = await fetch('api/auth.php?action=change_password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ current_password, new_password })
+        });
+        const res = await response.json();
+        if (res.success) {
+            closePasswordModal();
+            showToast(res.message || 'पासवर्ड सफलतापूर्वक परिवर्तन गरियो।');
+        } else {
+            showToast(res.message || 'पासवर्ड परिवर्तन गर्न असफल भयो!', 'error');
+        }
+    } catch (e) {
+        console.error('Password change error:', e);
+        showToast('सर्भरसँग सम्पर्क हुन सकेन!', 'error');
+    }
 }
 
 // Logout Handler via AJAX
@@ -127,6 +163,11 @@ async function handleLogout() {
 async function loadAppData(preserveTab = true) {
     try {
         const response = await fetch('api/data.php?action=init', { cache: 'no-store' });
+        if (response.status === 401) {
+            appState.currentUser = null;
+            document.getElementById('loginScreen').classList.remove('hidden');
+            return;
+        }
         const data = await response.json();
         
         if (data.success) {
@@ -1858,23 +1899,32 @@ async function handleSendAlert(event) {
 
 async function handleCreateUser(event) {
     event.preventDefault();
-    const username = document.getElementById('userUsername').value;
-    const name = document.getElementById('userName').value;
+    const username = document.getElementById('userUsername').value.trim();
+    const name = document.getElementById('userName').value.trim();
+    const password = document.getElementById('userPassword').value;
     const role = document.getElementById('userRole').value;
-    const branch_id = document.getElementById('userBranchSelect').value;
+    const branch_id = role === 'admin' ? null : document.getElementById('userBranchSelect').value;
+
+    if (password.length < 6) {
+        showToast('पासवर्ड कम्तिमा ६ अक्षरको हुनुपर्छ।', 'error');
+        return;
+    }
 
     try {
         const response = await fetch('api/data.php?action=save_user', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username, password: 'password123', name, role, branch_id })
+            body: JSON.stringify({ username, password, name, role, branch_id })
         });
         const res = await response.json();
         if (res.success) {
             document.getElementById('userUsername').value = '';
             document.getElementById('userName').value = '';
+            document.getElementById('userPassword').value = '';
             await loadAppData(true);
-            showToast('प्रयोगकर्ता खाता सिर्जना गरियो। (Default Password: password123)');
+            showToast('प्रयोगकर्ता खाता सफलतापूर्वक सिर्जना गरियो।');
+        } else {
+            showToast(res.message || 'प्रयोगकर्ता सिर्जना गर्न असफल भयो!', 'error');
         }
     } catch (e) {
         console.error('Error creating user:', e);
