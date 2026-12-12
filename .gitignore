@@ -1,0 +1,18 @@
+# Dependencies & Legacy Vite Artifacts
+node_modules/
+dist/
+src/
+index.html
+package.json
+package-lock.json
+vite.config.js
+
+# Local Databases & Exports
+config/*.sqlite
+*.zip
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
